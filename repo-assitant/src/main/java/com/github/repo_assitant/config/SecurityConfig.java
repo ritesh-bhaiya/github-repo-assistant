@@ -1,0 +1,106 @@
+package com.github.repo_assitant.config;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
+
+import com.github.repo_assitant.security.GitHubOAuth2UserService;
+
+@Configuration
+@EnableWebSecurity
+public class SecurityConfig {
+
+    private final GitHubOAuth2UserService githubOAuth2UserService;
+
+    public SecurityConfig(GitHubOAuth2UserService githubOAuth2UserService) {
+        this.githubOAuth2UserService = githubOAuth2UserService;
+    }
+
+    @Bean
+    public AuthenticationSuccessHandler oauth2SuccessHandler(
+            @Value("${app.frontend-url}") String frontendUrl) {
+
+        SimpleUrlAuthenticationSuccessHandler handler =
+                new SimpleUrlAuthenticationSuccessHandler();
+
+        handler.setDefaultTargetUrl(frontendUrl + "/auth/callback");
+        return handler;
+    }
+
+    @Bean
+    public AuthenticationFailureHandler oauth2FailureHandler(
+            @Value("${app.frontend-url}") String frontendUrl) {
+
+        SimpleUrlAuthenticationFailureHandler handler =
+                new SimpleUrlAuthenticationFailureHandler();
+
+        handler.setDefaultFailureUrl(
+                frontendUrl + "/login?error=oauth_failed"
+        );
+        return handler;
+    }
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            @Qualifier("oauth2SuccessHandler")
+            AuthenticationSuccessHandler successHandler,
+            @Qualifier("oauth2FailureHandler")
+            AuthenticationFailureHandler failureHandler
+    ) throws Exception {
+
+        http
+            .cors(Customizer.withDefaults())
+            .csrf(csrf -> csrf.disable())
+            .sessionManagement(session -> session
+                .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED)
+            )
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers(
+                    "/api/auth/login-url",
+                    "/oauth2/**",
+                    "/login/oauth2/**",
+                    "/error"
+                ).permitAll()
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .requestMatchers("/api/**").authenticated()
+                .anyRequest().permitAll()
+            )
+            .exceptionHandling(exceptions -> exceptions
+                .authenticationEntryPoint(
+                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)
+                )
+            )
+            .oauth2Login(oauth2 -> oauth2
+                .userInfoEndpoint(userInfo -> userInfo
+                    .userService(githubOAuth2UserService)
+                )
+                .successHandler(successHandler)
+                .failureHandler(failureHandler)
+            )
+            .logout(logout -> logout
+                .logoutUrl("/api/auth/logout")
+                .logoutSuccessHandler((request, response, authentication) ->
+                    response.setStatus(HttpStatus.NO_CONTENT.value())
+                )
+                .invalidateHttpSession(true)
+                .clearAuthentication(true)
+                .deleteCookies("DEVPILOT_SESSION")
+            );
+
+        return http.build();
+    }
+}
